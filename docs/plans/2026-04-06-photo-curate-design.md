@@ -1,46 +1,47 @@
-# Photo Curate — Design Document (v6)
+# Photo Curate — Design Document (v8)
 
 ## Problem
 
-A makeup artist receives 300-600 wedding photos via public cloud gallery links (GoFile, Google Drive, Pic-Time, etc.). She manually scrolls through all of them on her phone, saving portfolio-worthy shots one by one. This takes 30-60 minutes per batch. She needs the best photos that showcase her bride makeup work for social media posting.
+A makeup artist receives 300-600 wedding photos via public cloud gallery links (GoFile, Google Drive, Pic-Time, etc.). She downloads them as a zip, then manually scrolls through all of them on her phone, saving portfolio-worthy shots one by one. This takes 30-60 minutes per batch. She needs the best photos that showcase her bride makeup work for social media posting.
 
 ## Solution
 
-A mobile-first PWA where the artist pastes any public gallery link, an AI-powered universal parser extracts all photos (regardless of source), AI ranks them by makeup portfolio quality, and she downloads the curated set as a zip — ready to post to social media from her Files app.
+A mobile-first PWA where the artist uploads a zip of wedding photos, AI ranks them by makeup portfolio quality, and she downloads the curated set as a zip — ready to post to social media from her Files app.
 
-**Target time:** Under 10 minutes from paste to scored results on screen (excluding download time — zip download depends on file size and network speed).
+**Target time:** Under 5 minutes from upload to scored results on screen (excluding download time).
 
 ## Core Flow
 
-1. **Paste link** — artist pastes any public gallery URL (GoFile, Google Drive, Pic-Time, WeTransfer, any site)
-2. **AI extracts** — universal parser uses Playwright + Claude Vision to intelligently extract all photos from any page format
-3. **AI curates** — model-agnostic scoring pipeline ranks all photos by portfolio quality
-4. **Review grid** — photos shown in ranked grid with a "cut line" the artist can adjust
-5. **Download** — one tap to download zip to Files app
+1. **Upload zip** — artist downloads photos from gallery site, then uploads the zip to the PWA
+2. **AI curates** — model-agnostic scoring pipeline ranks all photos by portfolio quality
+3. **Review grid** — photos shown in ranked grid with a "cut line" the artist can adjust
+4. **Download** — one tap to download curated zip to Files app
 
 ## UX Screens
 
-### Screen 1: Paste & Go
-- Single input field, large and centered
-- Paste button pre-fills from clipboard (one tap)
+### Screen 1: Upload
+- Large drop zone / file picker, centered
+- "Select zip file" button (opens iOS file picker)
+- Accepts `.zip` files only
+- Shows file name + size after selection
 - Big "Curate" button
 - No signup, no login
-- No source detection needed — universal parser handles any link
 
 ### Screen 2: Processing
-- Two-phase progress:
-  - Phase 1: "Extracting photos from link..." (parser phase)
-  - Phase 2: "Scoring 412 photos..." (AI scoring phase)
-- Real-time count as photos are found and scored (frontend polls every 2 seconds)
+- Three-phase progress:
+  - Phase 1: "Uploading zip..." (upload to R2 via presigned URL, shows % uploaded)
+  - Phase 2: "Extracting and processing photos..." (unzip + resize on Fly.io)
+  - Phase 3: "Scoring 412 photos..." (AI scoring phase)
+- Real-time count as photos are scored (frontend polls Fly.io every 2 seconds)
 - Estimated time remaining (scoring phase only — calculated from photos_scored / total_photos x average_time_per_batch)
-- **Cancel button** — sets a cancel flag in Redis; worker checks flag between batches, stops processing, cleans up R2 storage
+- **Cancel button** — sends cancel request to Fly.io; worker stops between batches, cleans up R2 storage
 - Processing continues server-side if phone is locked
 - **Resume mechanism:** session URL (e.g., `/session/{uuid}`, valid 24hrs) — if she closes the browser, she can reopen the same URL to check progress or retrieve results. Session IDs are cryptographically random UUIDs. No auth required (acceptable for single-user MVP; acknowledged as a security tradeoff — anyone with the URL can view results)
 
 ### Screen 3: Curated Grid
 - 3-column thumbnail grid, large enough to judge faces at a glance
 - Ranked best-first (top-left to bottom-right)
-- **Adjustable cut line:** AI recommends a selection, but artist can drag the divider or tap "Show more" to include/exclude photos
+- **Adjustable cut line:** AI recommends a default selection — place the cut line at the largest score gap in the top 50% of photos, or default to top 25% if no clear gap exists (gap = >10 point drop between consecutive sorted scores). Artist can drag the divider or tap "Show more" to include/exclude photos
 - Small X on each thumbnail to deselect (one tap)
 - Tap a deselected/below-the-line photo to add it back
 - Long-press to preview larger without navigating away
@@ -48,22 +49,22 @@ A mobile-first PWA where the artist pastes any public gallery link, an AI-powere
 - Estimated zip size shown (e.g., "~150MB — WiFi recommended")
 
 ### Screen 4: Error States
-- **Invalid link:** "We couldn't find photos at this link. Check the URL and make sure it's a public gallery."
-- **Password-protected gallery:** "This gallery needs a password." + password input field (see Password Flow below)
-- **Parser exhausted (3 retries failed):** "We couldn't automatically extract photos from this site. Try downloading the photos yourself and re-sharing via Google Drive."
-- **Processing timeout (>15 min):** "Still working — this is a large gallery. We'll keep processing. Bookmark this page and check back."
-- **Partial failure:** "Scored 380 of 412 photos. 32 couldn't be loaded. Showing results for available photos."
-- **Gallery too large:** "This gallery has over 800 photos. We'll process the first 600 to keep things fast."
-- **Gallery too small (< 5 photos):** Skip scoring, show all photos directly in the grid. No cut line needed.
+- **Invalid file:** "Please upload a .zip file containing photos."
+- **No photos found:** "No photos found in this zip. Make sure it contains JPEG, PNG, HEIC, or WebP images."
+- **Processing timeout (>15 min):** "Still working — this is a large set. We'll keep processing. Bookmark this page and check back."
+- **Partial failure:** "Scored 380 of 412 photos. 32 couldn't be processed. Showing results for available photos."
+- **Too many photos:** "This zip has over 600 photos. We'll process the first 600 to keep things fast."
+- **Too few photos (< 5):** Skip scoring, show all photos directly in the grid. No cut line needed.
+- **Zip too large:** "Max zip size is 2GB. Try downloading fewer photos or compressing them first."
 
 ### Click Savings
 
 | Traditional workflow | Photo Curate |
 |---------------------|-------------|
+| Scroll through 400 photos manually (30-60 min) | Upload zip → AI scores in 2-5 min |
 | Tap photo, enlarge, save, go back (4 taps x 100) | "Download" = 1 tap |
-| Scroll and select each keeper manually | AI pre-selects, artist only adjusts the cut line |
 | Open each photo to judge quality | Grid thumbnails large enough to judge |
-| Download one by one | Single zip download |
+| Download keepers one by one | Single zip download of curated set |
 
 ## Architecture
 
@@ -74,56 +75,38 @@ Artist's Phone (PWA)
   v
 Vercel (Frontend + Light API)
   |-- Serves PWA (Next.js)
-  |-- POST /api/curate
-  |     → Writes job to Redis queue (session ID, URL, status: "queued")
-  |     → Calls Fly.io Machines API to start worker VM (if stopped)
-  |     → Returns session ID to frontend
+  |-- POST /api/upload
+  |     → Generates presigned R2 URL for zip upload
+  |     → Returns { uploadUrl, sessionId } to frontend
+  |-- POST /api/process/:sessionId
+  |     → Sends process request to Fly.io with R2 zip path
+  |     → Fly.io auto-starts VM on incoming request (autostart/autostop config)
+  |     → Returns immediately
   |-- GET /api/status/:sessionId
-  |     → Reads progress from Redis, returns JSON
-  |     → Frontend polls this every 2 seconds (NOT SSE — Vercel can't hold long connections)
+  |     → Proxies to Fly.io for progress, returns JSON
+  |     → Frontend polls this every 2 seconds
   |-- GET /api/results/:sessionId
-  |     → Returns thumbnail URLs (R2 presigned) + scores from Redis
+  |     → Returns thumbnail URLs (R2 presigned) + scores from Fly.io
   |-- POST /api/cancel/:sessionId
-  |     → Sets cancel flag in Redis
-  |-- POST /api/password/:sessionId
-  |     → Writes password to Redis key for this session
+  |     → Forwards cancel to Fly.io
   |
-  v (Fly.io Machines API — wake on demand)
-Fly.io Worker (Heavy Backend, scale-to-zero)
+  | (Browser uploads zip directly to R2 via presigned URL)
+  v
+Cloudflare R2 (temp storage)
   |
-  |-- Polls Redis for queued jobs on startup
-  |-- Between each processing batch: checks Redis for cancel flag
+  v (Fly.io autostart — VM wakes on incoming HTTP request)
+Fly.io Worker (Hono on Node.js, scale-to-zero)
   |
-  |-- Universal Parser (API + Playwright + Claude Vision)
-  |     |-- Tier 0: API shortcut (no browser needed)
-  |     |     URL matches drive.google.com? → Google Drive API v3 (instant file listing)
-  |     |     Filter: only files with mimeType starting with "image/" and imageMediaMetadata.width ≥ 800
-  |     |     Fallback to Tier 2 if API returns 403 (file listing → AI parser needed)
-  |     |
-  |     |-- Tier 1: Quick DOM analysis (no AI)
-  |     |     Check if >10 images with dimensions ≥800x600 on page
-  |     |     YES → scroll-and-extract (fast path, skip Claude)
-  |     |     NO → fall through to Tier 2
-  |     |     Max scroll: 60 iterations or 5 minutes, whichever comes first
-  |     |     End detection: no new images found for 3 consecutive scroll attempts
-  |     |
-  |     |-- Tier 2: AI-powered analysis (Claude Vision)
-  |     |     Screenshot page → ask Claude what to do
-  |     |     Claude returns action plan (click buttons, navigate folders, etc.)
-  |     |     Playwright executes plan
-  |     |     Retry up to 3 times if actions fail (re-screenshot, re-ask)
-  |     |
-  |     |-- Handles: galleries, file listings, subfolders, download buttons,
-  |     |   password walls, infinite scroll, bulk download buttons
-  |     |
-  |     +-- Downloads photos → R2
+  |-- POST /process — receives job request from Vercel
+  |-- GET /status/:sessionId — returns progress
+  |-- POST /cancel/:sessionId — stops processing
   |
-  |-- Image Processing
-  |     |-- If source has multiple sizes: keep closest to 2048px
-  |     |-- If only original (3000-6000px): resize to 2048px
+  |-- Zip Processing
+  |     |-- Downloads zip from R2
+  |     |-- Extracts photos (filters non-image files)
   |     |-- Convert all images to JPEG (handles HEIC from iPhones, WebP from web sources)
-  |     |-- Generate 1024px JPEG copies for AI scoring
-  |     +-- Generate 300px JPEG thumbnails for grid
+  |     |-- Resize to 1024px (longest edge) — used for download, scoring, and collage source
+  |     +-- Generate 300px JPEG thumbnails for grid → upload to R2
   |
   |-- AI Scoring Pipeline (model-agnostic)
   |     |-- Batch collage scoring:
@@ -141,67 +124,56 @@ Fly.io Worker (Heavy Backend, scale-to-zero)
   |           Lighting: 15%
   |
   |-- Zip Generator
-  |     +-- Server-side zip of selected 2048px JPEGs → R2
+  |     +-- Server-side zip of selected 1024px JPEGs → R2
   |
-  |-- Job Queue
-  |     +-- Max 1 concurrent job; checks cancel flag between scoring batches
-  |     +-- Auto-stops Fly.io VM after job completes and queue is empty
+  |-- Job State
+  |     +-- In-memory for active job + checkpointed to R2 (photos, scores.json)
+  |     +-- On crash/retry: resume from R2 checkpoint, skip already-processed work
+  |     +-- Max 1 concurrent job; auto-stops VM after idle timeout
   |
-  +-- Progress → Upstash Redis (frontend polls via Vercel)
+  +-- Progress → Fly.io HTTP endpoint (frontend polls via Vercel proxy)
 
 Shared Services:
   - Cloudflare R2 (temp file storage, 24hr auto-cleanup via lifecycle rule, presigned URLs for access)
-  - Upstash Redis (job queue + progress tracking + cancel flags + password relay, 24hr TTL on all keys)
 ```
 
 ## Communication Flow Detail
 
 ### Vercel ↔ Fly.io: How They Talk
 
-The two services communicate **indirectly via Redis**, not direct HTTP. This avoids authentication complexity and works naturally with scale-to-zero.
+Vercel communicates with Fly.io via **direct HTTP**. No Redis needed — Fly.io holds active job state in memory and checkpoints progress to R2 (photos + scores.json). Single VM, max 1 concurrent job.
 
 ```
-1. Artist taps "Curate"
-   → Vercel POST /api/curate
-   → Writes job to Redis: { sessionId, url, status: "queued" }
-   → Calls Fly.io Machines API: POST https://api.machines.dev/v1/apps/{app}/machines/{id}/start
-   → Returns sessionId to frontend
+1. Artist selects zip file and taps "Curate"
+   → Vercel POST /api/upload → returns { uploadUrl (R2 presigned), sessionId }
+   → Browser uploads zip directly to R2 via presigned URL
+   → Frontend shows upload progress (XHR progress events)
 
-2. Fly.io VM starts (1-3s cold start for VM + 5-10s for Playwright/Chromium init)
-   → Worker polls Redis for queued jobs
-   → Picks up job, sets status: "extracting"
-   → Writes progress updates to Redis: { photosFound: 142, status: "extracting" }
+2. Upload complete
+   → Vercel POST /api/process/:sessionId
+   → Sends POST to Fly.io /process with { sessionId, r2ZipPath }
+   → Fly.io auto-starts VM on incoming request (autostart/autostop, no Machines API needed)
 
-3. Frontend polls GET /api/status/:sessionId every 2 seconds
-   → Vercel reads from Redis, returns progress JSON
-   → No long-lived connection needed (each poll is a fast Redis read)
+3. Fly.io VM starts (1-3s cold start)
+   → Downloads zip from R2
+   → Extracts + resizes photos
+   → Scores via Gemini Flash-Lite
+   → Stores processed photos (1024px) + thumbnails (300px) to R2 as each completes
+   → Saves scores to R2 (sessions/{id}/scores.json) after each batch
 
-4. Worker finishes scoring
-   → Writes final results to Redis: { scores: [...], thumbnailUrls: [...], status: "complete" }
-   → Auto-stops VM if no more queued jobs
+4. Frontend starts polling GET /api/status/:sessionId every 2 seconds (only after /process returns success)
+   → Vercel proxies to Fly.io GET /status/:sessionId
+   → If Fly.io is still cold-starting or unreachable, Vercel returns { status: "starting" } (not an error)
+   → Returns progress JSON: { status, photosExtracted, photosScored, totalPhotos }
 
-5. Artist taps "Download"
-   → Vercel generates R2 presigned URL for the zip
+5. Worker finishes scoring
+   → Uploads result zip + thumbnails to R2
+   → Returns final results via /status endpoint: { status: "complete", scores, thumbnailUrls }
+   → Auto-stops VM after idle timeout
+
+6. Artist taps "Download"
+   → Vercel generates R2 presigned URL for the curated zip
    → Frontend opens presigned URL via <a target="_blank"> → Safari downloads
-```
-
-### Password-Protected Gallery Flow
-
-```
-1. Worker encounters password wall
-   → Claude Vision detects needs_password: true
-   → Worker writes to Redis: { status: "needs_password", prompt: "Enter gallery password" }
-   → Worker pauses, polls Redis for password (checks every 2 seconds, max 5 min timeout)
-
-2. Frontend poll picks up status: "needs_password"
-   → Shows password input field to artist
-   → Artist types password, taps submit
-   → Frontend POST /api/password/:sessionId → writes password to Redis
-
-3. Worker picks up password from Redis
-   → Playwright enters password on the page
-   → Deletes password from Redis immediately
-   → Continues parsing
 ```
 
 ### Cancel Flow
@@ -209,15 +181,13 @@ The two services communicate **indirectly via Redis**, not direct HTTP. This avo
 ```
 1. Artist taps "Cancel"
    → Frontend POST /api/cancel/:sessionId
-   → Sets Redis key: cancel:{sessionId} = true
+   → Vercel forwards to Fly.io POST /cancel/:sessionId
 
 2. Worker checks cancel flag between scoring batches (every 10 photos)
-   → Finds cancel flag
    → Stops processing
    → Deletes session files from R2
    → Sets status: "cancelled"
-   → Closes Playwright browser
-   → Auto-stops VM if no more queued jobs
+   → Auto-stops VM after idle timeout
 ```
 
 ## Tech Stack
@@ -228,14 +198,15 @@ The two services communicate **indirectly via Redis**, not direct HTTP. This avo
 | UI | Tailwind CSS + Radix UI | Fast to build, mobile-friendly |
 | Image grid | CSS Grid + custom gestures | Simple 3-column grid with deselect overlay and long-press |
 | Frontend hosting | Vercel | Free tier, great Next.js support, handles light API routes |
-| Worker backend | Fly.io Machines | Firecracker micro-VMs, true scale-to-zero via Machines API, no timeout limits, native Chromium support (no sandbox issues) |
-| Progress updates | Polling (GET /api/status every 2s) | Vercel can't hold long SSE connections (10-60s timeout). Polling is simple and reliable. Each poll is a fast Redis read (~1ms). |
-| Job state | Upstash Redis | Shared state between Vercel and Fly.io. Job queue, progress, cancel flags, password relay. Free tier sufficient. 24hr TTL on all keys. |
-| Universal parser | Google Drive API + Playwright + Claude Vision | API shortcut for Drive links, AI-powered page understanding for everything else |
-| AI Scoring | **Model-agnostic** (default: Gemini 2.5 Flash, see Model Selection Strategy) | Swappable via config. Collage scoring: filter + rank in one call |
-| Image processing | sharp (Node.js) | Fast JPEG resize/convert. Handles HEIC, WebP, PNG → JPEG |
+| Worker backend | Fly.io Machines | Firecracker micro-VMs, true scale-to-zero via autostart/autostop, no timeout limits |
+| Worker framework | Hono (on Node.js) | Lightweight HTTP framework (~14KB). 3 endpoints: /process, /status, /cancel. Not tied to Cloudflare despite origins. |
+| Progress updates | Polling (GET /api/status every 2s) | Vercel proxies to Fly.io. Simple and reliable. |
+| Job state | R2 checkpointed + in-memory | Photos + scores checkpointed to R2 as processed. In-memory for active job. Resume from checkpoint on crash. |
+| R2 SDK | @aws-sdk/client-s3 | R2 is S3-compatible — same SDK, same API. Works from both Fly.io and Vercel. |
+| AI Scoring | **Model-agnostic** (default: Gemini 2.5 Flash-Lite, see Model Selection Strategy) | Swappable via config. Collage scoring: filter + rank in one call |
+| Image processing | sharp (Node.js) + heic-convert | sharp for resize/convert (WebP, PNG → JPEG). heic-convert (pure JS) as preprocessing step for HEIC → JPEG before sharp. Sharp's prebuilt binary does not include HEIC decoding. |
+| Zip handling | yauzl-promise (unzip) + archiver (zip) | yauzl-promise for extracting uploaded zip, archiver for creating curated zip |
 | Temp storage | Cloudflare R2 | Cheap, 24hr lifecycle rule auto-cleanup, $0 egress (key advantage over S3), presigned URLs for secure access |
-| Zip generation | archiver (server-side on Fly.io) | Stream zip creation, upload to R2, serve presigned download link |
 
 ## Fly.io Worker Detail
 
@@ -243,180 +214,59 @@ The two services communicate **indirectly via Redis**, not direct HTTP. This avo
 
 | Config | Value | Reason |
 |---|---|---|
-| Machine size | `shared-cpu-2x` with 2GB RAM | Image resizing + Playwright needs 2GB minimum |
-| Docker image | Node.js + Playwright (Chromium only) + sharp | ~800MB-1GB image. Install only Chromium, not Firefox/WebKit. |
-| Scale-to-zero | VM stopped when idle, started via Machines API | $0 cost when not processing |
+| Machine size | `shared-cpu-1x` with 2GB RAM | Sharp decompresses 6000x4000px photos to ~72MB raw pixel data each. 2GB provides safe headroom for sequential processing + Node.js overhead. Cost difference vs 1GB is negligible (~$0.003/month). |
+| Docker image | Node.js + Hono + sharp + heic-convert | ~200-300MB image. Much smaller without Playwright/Chromium. |
+| Scale-to-zero | Fly.io autostart/autostop — VM auto-starts on incoming HTTP request, auto-stops after idle timeout | ~$0 cost when not processing (small rootfs storage fee of $0.15/GB/mo applies to stopped machines). No Machines API management needed from Vercel. |
 | Region | Single region, closest to Cloudflare R2 region | Minimize latency for R2 uploads |
-| Cold start | 1-3s (VM) + 5-10s (Chromium init) ≈ **6-13s total** | Acceptable — artist sees "Starting up..." during this time |
+| Cold start | **1-3s** (VM only, no Chromium to init) | Much faster than before — artist barely notices |
 
-### Fly.io Cost (corrected)
+### Fly.io Cost (verified April 2026)
 
-| VM Type | Price/second | Price/hour | 50 min/month |
+| VM Type | Price/second | Price/hour | 30 min/month |
 |---|---|---|---|
-| `shared-cpu-1x` 256MB | $0.0000022/s | $0.008/hr | $0.007 — **too small** |
-| `shared-cpu-2x` 2GB | $0.0000120/s | $0.043/hr | **$0.036** |
-| `performance-2x` 4GB | $0.0000350/s | $0.126/hr | $0.105 |
+| `shared-cpu-1x` 256MB | ~$0.0000016/s | ~$0.006/hr | ~$0.003 — too small |
+| `shared-cpu-1x` 1GB | ~$0.0000027/s | ~$0.010/hr | ~$0.005 — tight for large photos |
+| **`shared-cpu-1x` 2GB** | ~$0.0000035/s | ~$0.013/hr | **~$0.007** |
 
-**Actual cost:** ~$0.04/month for 10 jobs (50 min) on `shared-cpu-2x` 2GB. Fly.io's free allowance of $5/month covers this entirely. **$0 out of pocket for MVP.**
+**Actual cost:** ~$0.007/month for 10 jobs (30 min) on `shared-cpu-1x` 2GB, plus ~$0.05/GB/mo for rootfs storage on stopped machines. **Total MVP cost: under $0.25/month.** Fly.io no longer offers a $5/month free allowance (deprecated mid-2024) — new accounts are pay-as-you-go after a one-time free trial (2 VM hours or 7 days, whichever comes first).
 
-When the VM is stopped (between jobs), cost is $0. Only the Docker image stored on Fly.io's registry incurs a negligible storage fee.
+When the VM is stopped (between jobs), CPU/RAM charges are $0. Rootfs storage ($0.15/GB/mo) still applies — for a ~200-300MB Docker image (no Chromium), this is ~$0.05/mo.
 
 ### Why Fly.io Over Alternatives
 
-| Platform | Playwright support | Scale-to-zero | Cost (50 min/mo) | Cold start | Verdict |
-|---|---|---|---|---|---|
-| **Fly.io** | Native (real VM, no sandbox issues) | Yes (Machines API) | ~$0 (free tier) | 6-13s | **Best fit** |
-| Google Cloud Run Jobs | Yes (`--no-sandbox` needed) | Yes | ~$0 (free tier) | 5-15s | Good alternative, more GCP setup |
-| Hetzner VPS | Native (real VM) | No ($4.35/mo always-on) | $4.35 flat | None | Simplest, but wasteful for MVP |
-| Railway | Yes (`--no-sandbox` needed) | Partial | $5/mo floor | 5-15s | $5/mo minimum even for near-zero use |
-| Render | Yes | No ($25/mo always-on) | $25 flat | None | Way too expensive |
+| Platform | Scale-to-zero | Cost (50 min/mo) | Cold start | Verdict |
+|---|---|---|---|---|
+| **Fly.io** | Yes (Machines API) | ~$0.15 (rootfs only) | 1-3s | **Best fit** |
+| Google Cloud Run | Yes | ~$0 (free tier) | 5-15s | Good alternative, more GCP setup |
+| Railway | No (always-on) | $5/mo floor | None | $5/mo minimum even for near-zero use |
 
-**Fly.io selected because:** Native Playwright support (no `--no-sandbox` hack), true scale-to-zero ($0 when idle), no timeout limits, and the free $5/month credit covers the entire MVP workload.
+**Fly.io selected because:** True scale-to-zero (only rootfs storage charges when idle), no timeout limits, simple Dockerfile deploy, total MVP cost under $0.50/month.
 
-**Fallback plan:** If Fly.io becomes problematic, Google Cloud Run Jobs is the closest equivalent (same $0 cost, same scale-to-zero). Main migration cost: replacing Fly Machines API calls with Cloud Run Jobs API calls (~2 hours of work).
+**Fallback plan:** If Fly.io becomes problematic, Google Cloud Run is the closest equivalent (free tier, same scale-to-zero). Main migration cost: replacing Fly Machines API calls with Cloud Run API calls (~2 hours of work).
 
-## AI-Powered Universal Parser
+## Zip Upload & Processing
 
-### Why AI-Powered Instead of Per-Source Parsers
+### Upload Flow
 
-| Per-source parsers (v2 approach) | AI-powered universal parser (v3+) |
-|---|---|
-| Must reverse-engineer each platform's API | Works on any site that renders in a browser |
-| Breaks when site APIs/structure change | Only breaks if site blocks headless Chrome entirely |
-| Need separate code for GoFile, Drive, Pic-Time, etc. | One parser handles all sources |
-| New source = 50-100 lines of new code + maintenance | New sources work automatically |
-| Hard-coded button text ("Download All") breaks on variations | Claude reads the page and understands any button text |
-| Cannot handle subfolders without per-site logic | Claude detects and navigates subfolders automatically |
+1. Artist selects a `.zip` file from the Files app (downloaded from any gallery site)
+2. Vercel generates a presigned R2 URL for direct upload
+3. Browser uploads zip directly to R2 (progress shown via XHR progress events)
+4. On completion, Vercel triggers Fly.io to process the zip
 
-### Three-Tier Parsing Strategy
+### Zip Extraction
 
-**Tier 0: API Shortcut (no browser needed)**
-- URL matches `drive.google.com/drive/folders/*` → use Google Drive API v3
-- List files with API key (free, no OAuth for public folders)
-- Filter using `imageMediaMetadata` from API response: width ≥ 800, height ≥ 600, mimeType starts with `image/`
-- Returns file IDs + download URLs instantly
-- **Note:** Files >100MB may trigger Google's virus scan interstitial — handle by extracting the confirmation token and retrying
-- Falls back to **Tier 2** if API returns 403 (Google Drive web UI shows a file listing, not a gallery — needs AI parser)
-- Time: 1-3 seconds
+Fly.io downloads the zip from R2 **to local disk** (ephemeral storage), then extracts using `yauzl-promise`. yauzl-promise requires random access to the zip file (reads Central Directory from the end) — streaming from R2 is not possible.
 
-**Tier 1: Quick DOM Analysis (no AI)**
-- Playwright loads the page and waits for network idle
-- **GoFile/NAS URLs** (gofile.me, *.synology.me, *.quickconnect.to): extend initial page load timeout to **120 seconds** and show "Connecting to server..." status message (server may be slow to respond)
-- Scans DOM for images matching the photo filter (see below)
-- If >10 qualifying images found → scroll-and-extract (fast path, skip Claude)
-- If ≤10 qualifying images found → fall through to Tier 2
-- **Scroll limits:** max 60 scroll iterations or 5 minutes, whichever comes first. Stop early if no new images found for 3 consecutive scroll attempts.
-- Time: 10-60 seconds (page load + scroll + extract)
-
-**Tier 2: AI-Powered Analysis (Claude Vision)**
-- Activated when Tier 1 finds ≤10 qualifying images (likely a file listing, folder view, or download page)
-- Screenshots the current page
-- Sends to Claude Vision with prompt:
-  ```
-  You are helping download all photos from this page.
-  Analyze the screenshot and return a JSON action plan:
-  {
-    "page_type": "gallery" | "file_list" | "folder_view" | "download_page" | "password_wall" | "unknown",
-    "photos_visible": number,
-    "actions": [
-      {"type": "click", "target": "description of what to click and where"},
-      {"type": "scroll", "direction": "down"},
-      {"type": "wait", "seconds": 2},
-      {"type": "enter_text", "target": "description of input field", "value": "PROMPT_USER"}
-    ],
-    "has_subfolders": boolean,
-    "subfolder_names": ["Ceremony", "Reception", ...],
-    "needs_password": boolean
-  }
-  ```
-- Playwright executes the action plan
-- If an action fails → re-screenshot → ask Claude again (max 3 retries per page)
-- Time: 3-10 seconds per AI call + action execution
-- **Parser always uses Claude Sonnet** (not the scoring model) — page understanding requires high intelligence
-
-### Parsing Scenarios Handled
-
-| Scenario | Tier | What Happens |
-|---|---|---|
-| Google Photos shared album | 1 | Images rendered on page → scroll and extract |
-| Pic-Time gallery | 1 | JS-rendered gallery → scroll and extract |
-| SmugMug gallery | 1 | Images on page → scroll and extract |
-| Google Drive folder | 0 | API returns file list instantly. Falls back to Tier 2 if 403 |
-| GoFile download page | 1→2 | Tier 1 tries DOM extraction; if file listing (no rendered images) → Tier 2 AI reads page and clicks download buttons |
-| WeTransfer page | 2 | Claude sees "Download" button → clicks it → intercepts zip |
-| Folder with subfolders | 2 | Claude detects subfolders → navigates into each → extracts photos from each |
-| Password-protected gallery | 2 | Claude detects password field → worker pauses → frontend prompts artist → password relayed via Redis |
-| Unknown site with photos | 1→2 | Tries DOM extraction first, falls back to AI if insufficient photos found |
-
-### Subfolder Handling
-
-```
-Page loaded → Claude detects 3 subfolders: "Ceremony", "Reception", "Portraits"
-
-Queue: [/Ceremony, /Reception, /Portraits]
-
-Process /Ceremony:
-  → Load subfolder page
-  → Tier 1 check: 150 photos found → extract all
-  → Back to parent
-
-Process /Reception:
-  → Load subfolder page
-  → Tier 1 check: 180 photos found → extract all
-  → Back to parent
-
-Process /Portraits:
-  → Load subfolder page
-  → Tier 1 check: 70 photos found → extract all
-
-Total: 400 photos extracted from 3 subfolders
-Max depth: 3 levels (prevent infinite recursion)
-Max total photos: 600 (stop extracting after this limit, show "processing first 600" message)
-```
-
-### Failure Handling
-
-```
-Action fails (click target not found):
-  → Take new screenshot
-  → Ask Claude: "I tried [action] but it failed. Here's the current page. What should I do?"
-  → Max 3 retries per page
-
-All retries exhausted:
-  → Show artist: "We couldn't automatically extract photos from this site."
-  → Offer alternatives:
-    1. "Open the link and download photos yourself, then re-share via Google Drive"
-    2. "Send us a screenshot of the page and we'll improve support"
-  → Option 2 helps improve the parser prompt over time
-```
-
-### Parser Cost
-
-| Step | Claude Vision calls | Cost |
-|---|---|---|
-| Tier 0 (Google Drive API) | 0 | $0.00 |
-| Tier 1 (gallery — fast path) | 0 | $0.00 |
-| Tier 2 — simple page (1 screenshot) | 1 | ~$0.01 |
-| Tier 2 — with subfolders (3 folders) | 4+ | ~$0.04-0.08 |
-| Tier 2 — complex with retries | 5-10 | ~$0.05-0.10 |
-
-Negligible compared to photo scoring cost. Adds <5% to total batch cost.
+- Downloads zip to `/tmp/sessions/{sessionId}/upload.zip`
+- Opens with `yauzl-promise.open(filePath)` for file-based random access
+- Filters entries by file extension: `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.heif`
+- Skips macOS resource forks (`__MACOSX/`, `._*` files)
+- Skips files smaller than 50KB (thumbnails, icons)
+- Handles nested folders within the zip (flattens to a single list)
+- Max 600 photos extracted (stops with warning if more)
+- **Stream-and-convert:** Extract one image at a time from the zip, convert/resize it to 1024px JPEG, save the result, delete the raw extracted file, then move to the next entry. This keeps disk usage to: zip file (up to 2GB) + one raw photo (~15MB) + processed 1024px JPEGs (~200MB total) ≈ **~2.2GB peak**. Fly.io ephemeral disk is sufficient. Cleaned up after job completes.
 
 ## Image Handling Strategy
-
-### Photo Filter (distinguishing real photos from UI elements)
-
-Keep an image only if ALL conditions are true:
-1. **Width ≥ 800px AND height ≥ 600px** — eliminates icons, buttons, avatars, logos
-2. **File size ≥ 50KB** — eliminates tiny placeholders and spacer images
-3. **Aspect ratio between 0.4 and 2.5** — eliminates banners, thin strips, navigation bars
-4. **Content-type is raster image** — accept only `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `image/heif`. Reject `image/svg+xml`, `image/gif` (usually animations/UI), and other non-photo types.
-
-Dimensions are the primary filter. File size is secondary confirmation.
-
-**Tier 0 (Drive API) filter:** Uses `imageMediaMetadata.width` and `imageMediaMetadata.height` from the API response (no download needed). Also filters by `mimeType`.
-
-**Tier 1/2 (Playwright) filter:** Uses `naturalWidth` and `naturalHeight` from DOM elements. File size checked after download.
 
 ### Image Format
 
@@ -424,11 +274,12 @@ All photos are **converted to JPEG** during processing. Rationale:
 - HEIC (from iPhones) is not universally supported by social media platforms
 - WebP has limited support in some older Instagram/LINE versions
 - JPEG is universally accepted, good quality-to-size ratio
-- Conversion done server-side by `sharp` during the resize step (one operation: resize + format convert)
+- **HEIC handling:** sharp's prebuilt npm binary does not include HEIC decoding (HEVC patent licensing). Use `heic-convert` (pure JS HEIC decoder) to convert HEIC → JPEG buffer first, then pass to sharp for resize. This adds ~1-2s per HEIC photo but avoids custom libvips builds. **Must process HEIC photos strictly one at a time** — `heic-convert` decodes to ~72MB raw pixel data per photo, and sharp allocates another buffer during resize. Sequential processing with `await` between photos prevents memory pressure on the 2GB VM.
+- Non-HEIC formats (WebP, PNG, JPEG): converted and resized by `sharp` directly (one operation)
 
 ### Resolution Strategy
 
-Photos are stored at **2048px** (longest edge), not original full-resolution. Rationale:
+All photos are resized to **1024px** (longest edge). This single size is used for everything: download, scoring collages, and as the source for thumbnails.
 
 | Platform | Max useful resolution |
 |---|---|
@@ -437,24 +288,17 @@ Photos are stored at **2048px** (longest edge), not original full-resolution. Ra
 | LINE | 2048px wide |
 | TikTok photo mode | 1080px wide |
 
-2048px is sufficient for every social media platform. The artist doesn't need 6000px originals.
+1024px is sufficient for Instagram (primary use case). Facebook/LINE accept it without upscaling artifacts.
 
 | Stage | Resolution | Format | Purpose |
 |-------|-----------|--------|---------|
-| Download from source | Original (3000-6000px) | Various (HEIC, JPEG, WebP) | Temporary — resized/converted immediately |
-| Stored for download | **2048px** (longest edge) | JPEG (quality 90) | Social-media-ready, kept for zip |
-| AI scoring (batch collages) | 1024px per photo (2048px collage) | JPEG | Reduces scoring cost, makeup detail still visible |
+| Uploaded zip | Original (3000-6000px) | Various (HEIC, JPEG, WebP) | Temporary — resized/converted immediately |
+| Processed photos | **1024px** (longest edge) | JPEG (quality 90) | Used for download, scoring collages, and as thumbnail source |
+| AI scoring (batch collages) | 1024px per photo (2048px collage) | JPEG | 2x2 grid collage |
 | Grid thumbnails | 300px | JPEG (quality 80) | Fast loading on mobile |
-| Zip download | **2048px** | JPEG | Artist downloads this |
+| Zip download | **1024px** | JPEG | Artist downloads this |
 
-**Impact on zip size:** 100 photos at 2048px JPEG ≈ **120-200MB** (vs 640MB-1.5GB at full resolution). Faster download, less storage, more than enough quality.
-
-### Duplicate Handling
-
-When the source provides the same image at multiple resolutions:
-- Group by filename pattern (e.g., `IMG_001_6000.jpg`, `IMG_001_2048.jpg`, `IMG_001_300.jpg`)
-- Keep the version **closest to 2048px** without going under
-- If only the original (6000px) exists → resize to 2048px server-side
+**Impact on zip size:** 100 photos at 1024px JPEG ≈ **30-60MB**. Fast download even on mobile data.
 
 ## AI Scoring Detail
 
@@ -469,15 +313,11 @@ The scoring pipeline is **model-agnostic** — the model can be swapped via a co
 // config.ts — swap scoring model without code changes
 export const SCORING_CONFIG = {
   provider: 'google',              // 'google' | 'openai' | 'anthropic'
-  model: 'gemini-2.5-flash',      // swappable per provider
+  model: 'gemini-2.5-flash-lite',  // swappable per provider
   maxConcurrent: 10,               // parallel API requests
   collageSize: 4,                  // photos per collage (2x2). Set to 2 for 2x1 if detail needed.
-};
-
-// Parser always uses Claude Sonnet — page understanding needs high intelligence
-export const PARSER_CONFIG = {
-  provider: 'anthropic',
-  model: 'claude-sonnet-4-5',
+  photoSize: 1024,                 // longest edge in px (used for download + scoring)
+  thumbnailSize: 300,              // grid thumbnail size
 };
 ```
 
@@ -485,21 +325,14 @@ export const PARSER_CONFIG = {
 
 | Model | Cost/batch | Batch API | JSON enforcement | Aesthetic quality | Speed |
 |---|---|---|---|---|---|
-| **Gemini 2.5 Flash** (default) | **~$0.13** | No | Native schema | Good — best vision benchmarks | Fastest (~1-2s) |
+| **Gemini 2.5 Flash-Lite** (default) | **~$0.04** | No | Native schema | Fair — lighter model | Fastest |
+| Gemini 2.5 Flash | ~$0.13 | No | Native schema | Good — best vision benchmarks | Fast (~1-2s) |
 | GPT-4.1-mini | ~$0.14 | Yes → ~$0.07 | Native structured outputs | Good — balanced | ~1.5-3s |
-| Claude Haiku 4.5 | ~$0.28 | Yes → ~$0.14 | Prompt-based (~95-98%) | Good — may be more nuanced | ~1.5-3s |
-| Gemini 2.5 Flash-Lite | ~$0.04 | No | Native schema | Fair — lighter model | Fast |
-| GPT-4o-mini | ~$0.04 | Yes → ~$0.02 | Native structured outputs | Moderate | ~1.5-3s |
-| Claude Sonnet 4.5 | ~$0.84 | Yes → ~$0.42 | Prompt-based | Excellent | ~2-4s |
+| Claude Haiku 4.5 | ~$0.28 | Yes → ~$0.14 | Native schema (structured outputs GA) | Good — may be more nuanced | ~1.5-3s |
 
 *Note: Costs are estimates based on current published pricing and token count assumptions. Actual costs depend on exact image token counting per provider. Verify with real API calls during calibration testing.*
 
-**Default: Gemini 2.5 Flash** — best vision benchmarks, native JSON schema enforcement, fastest response time. Switch based on calibration test results (see Testing section).
-
-**Key tradeoffs between top 3 candidates:**
-- **Gemini 2.5 Flash** (~$0.13): Best benchmarks, fastest, native JSON. May be more literal/descriptive than evaluative.
-- **GPT-4.1-mini** (~$0.14): Solid middle ground, batch API available. Good structured output.
-- **Claude Haiku 4.5** (~$0.28): May give more nuanced aesthetic opinions. No native JSON enforcement. 2x more expensive.
+**Default: Gemini 2.5 Flash-Lite** — cheapest option (~$0.04/batch), fastest response time, native JSON schema. If calibration testing shows quality is insufficient for makeup detail judgment, upgrade to Gemini 2.5 Flash (~$0.13/batch) — same API, one config change.
 
 **Prompt caching note:** Anthropic and OpenAI offer prompt caching that can reduce repeated system prompt costs by 50-90%. Gemini offers "context caching" which is a different mechanism (you create a cache object). Caching behavior varies by provider — verify actual savings during calibration, don't assume a fixed percentage.
 
@@ -507,7 +340,7 @@ export const PARSER_CONFIG = {
 
 Filter and rank in a single pass using batch collages:
 
-1. Resize all photos to 1024px JPEG
+1. Use the 1024px JPEG copies (already resized during zip extraction)
 2. Arrange into 2x2 grid collages (4 photos per collage image, 2048x2048 total)
 3. **Remainder handling:** If photo count is not divisible by 4, the last collage has 1-3 photos. The prompt adapts: "Score these N wedding photos (labeled A[, B][, C][, D])..."
 4. Send each collage to scoring model with prompt:
@@ -522,33 +355,31 @@ Filter and rank in a single pass using batch collages:
 
 **Collage detail note:** At 2x2, each photo occupies 1024x1024 pixels in the collage. The AI model sees each photo at 1024px resolution (the collage is 2048x2048 total). This is sufficient for evaluating makeup detail like eye shadow, lip color, and skin texture. If calibration testing shows issues, switch to 2x1 collages (2 photos per call at 1024px each). This doubles API calls but preserves individual photo context — still cheap.
 
-**Why single-pass instead of two AI services (Google Vision + Claude Vision):**
-- One AI service, one API key, one billing account (simpler)
-- Model can filter (no face, blurry) AND rank (aesthetic quality) simultaneously
-- Cheaper ($0.04-0.28 vs $3.00-4.30 with Sonnet), fewer moving parts
-- No need to maintain two scoring pipelines
-
 ### Estimated Cost Per Batch (400 photos)
 
-| Component | Cost (Gemini 2.5 Flash) | Cost (GPT-4.1-mini) | Cost (Claude Haiku 4.5) |
-|---|---|---|---|
-| Parser (Tier 2, Claude Sonnet) | ~$0.01-0.10 | ~$0.01-0.10 | ~$0.01-0.10 |
-| Scoring (100 collages) | ~$0.13 | ~$0.14 | ~$0.28 |
-| Fly.io compute (5 min) | ~$0.004 | ~$0.004 | ~$0.004 |
-| R2 storage + egress | $0.00 | $0.00 | $0.00 |
-| **Total per batch** | **~$0.15-0.23** | **~$0.15-0.24** | **~$0.29-0.38** |
-| **10 batches/month** | **~$2.00** | **~$2.10** | **~$3.50** |
-| **100 users x 10 batches/mo** | **~$200** | **~$210** | **~$350** |
+| Component | Cost (Gemini 2.5 Flash-Lite) |
+|---|---|
+| Scoring (100 collages) | ~$0.04 |
+| Fly.io compute (3 min) | ~$0.001 |
+| R2 storage + egress | $0.00 |
+| **Total per batch** | **~$0.04-0.08** |
+| **10 batches/month** | **~$0.40-0.80** |
+| **100 users x 10 batches/mo** | **~$40-80** |
 
-### Rate Limiting Strategy
+*Scoring cost range: depends on actual image tile count (Gemini's tiling varies by model version — a 2048x2048 image may produce 9-16 tiles). Use Google's `countTokens` API during calibration to get exact numbers. If 2x1 fallback collages are used (200 calls), cost roughly doubles.*
+
+### Rate Limiting & Retry Strategy
 - Scoring model: max 10 concurrent requests, queue the rest
-- Retry with exponential backoff on transient failures
+- **Retry policy:** Exponential backoff starting at 1s, doubling to max 30s, up to 3 retries per request
+- **Retryable errors:** 429 (rate limit), 500, 502, 503, 529 (overloaded). Respect `Retry-After` and `x-ratelimit-reset` headers when present.
+- **Terminal errors (no retry):** 400 (bad request), 401 (auth), 403 (forbidden)
 - Skip individual collage on 3 consecutive failures (log it, don't block the batch)
+- **Incremental checkpointing:** After each collage batch, append scores to `sessions/{id}/scores.json` on R2. Progress available via HTTP endpoint and durable across crashes.
 
 ## Download Strategy
 
 ### Zip Download to Files App
-- Server generates zip of selected photos (2048px JPEGs) on R2
+- Server generates zip of selected photos (1024px JPEGs) on R2
 - Vercel generates a **presigned R2 URL** (valid 1 hour) for the zip
 - If in PWA standalone mode: opens the presigned URL in Safari via `<a target="_blank">` (more reliable than `window.open()` across iOS versions — PWA WKWebView can't handle large downloads directly)
 - If in Safari browser: downloads directly
@@ -562,20 +393,16 @@ Filter and rank in a single pass using batch collages:
 ### Cloudflare R2 Configuration
 - **Lifecycle Rule** (Cloudflare dashboard): delete all objects after 24 hours. Safety net — nothing persists beyond 1 day. No code needed.
 - **Presigned URLs:** All R2 objects are private. Frontend accesses thumbnails and zip via presigned URLs generated by Vercel API routes. No public bucket access.
-- **$0 egress:** R2 does not charge for data transfer out. This is a key advantage over S3 for serving zip downloads.
+- **$0 egress:** R2 does not charge for data transfer out. This is a key advantage over S3 for serving zip downloads. (Note: Fly.io charges ~$0.02/GB for outbound data to R2, but at MVP volumes this is under $0.01/job.)
+- **CORS policy:** Must be configured on the R2 bucket to allow PUT requests from the Vercel frontend domain for browser-direct zip uploads. Do not sign the `Content-Type` header in presigned URLs (causes browser upload failures).
 
 ### On-Demand Cleanup (in code)
 - After artist downloads zip → API call deletes that session's folder on R2
 - After artist taps "Cancel" on processing screen → worker stops, deletes session folder
 - Frees space immediately instead of waiting for lifecycle rule
 
-### Redis TTL
-- All Redis keys have a **24hr TTL** matching the R2 lifecycle rule
-- Job state, progress data, scores, cancel flags — all auto-expire
-- Prevents stale data accumulation in Redis free tier
-
 ### Storage Estimates
-- Per session: 400 photos at 2048px JPEG ≈ 400MB (+ 1024px scoring copies + 300px thumbnails ≈ 500MB total)
+- Per session: uploaded zip (30-400MB) + 400 photos at 1024px JPEG (~100MB) + 300px thumbnails (~10MB) ≈ **150-500MB total**
 - Cleanup within 24hrs guaranteed
 - R2 free tier: 10GB storage, 10M Class B reads/mo, 1M Class A writes/mo — sufficient for single-user MVP
 
@@ -584,53 +411,94 @@ Filter and rank in a single pass using batch collages:
 | Concern | Status | Mitigation |
 |---|---|---|
 | Session URL = bearer token (anyone with URL sees photos) | Accepted for MVP | Cryptographically random UUIDs (128-bit). No sensitive data beyond the photos themselves. |
-| Fly.io worker authentication | Via Redis | Vercel and Fly.io share a Redis instance. No direct HTTP between them. Worker only processes jobs from Redis. |
+| Fly.io worker authentication | Shared secret | Vercel includes a shared API key in requests to Fly.io. Simple bearer token auth. |
 | R2 bucket access | Private + presigned URLs | No public bucket. All access via time-limited presigned URLs (1hr for zip, 24hr for thumbnails). |
-| Playwright browsing arbitrary URLs | Accepted risk | Fly.io VMs provide process isolation. Playwright timeout (120s max per page). Max 600 photos per session limits resource consumption. |
-| HTTP test URL (gofile.me) | Noted | Test URL uses HTTP, not HTTPS. Data in transit is unencrypted. Acceptable for non-sensitive wedding photos in MVP. |
+| Uploaded zip contents | Accepted risk | User uploads their own photos. Zip extraction filters by file extension only. Max 600 photos, max 2GB zip size. |
+
+## Secrets Management (MVP)
+
+| Secret | Used by | Storage |
+|---|---|---|
+| Scoring model API key (Gemini) | Fly.io worker (scoring pipeline) | Fly.io secret (`fly secrets set`) |
+| Cloudflare R2 access key + secret | Fly.io worker + Vercel (presigned URLs) | Fly.io secret + Vercel env var |
+| Fly.io shared auth secret | Vercel → Fly.io (request auth) | Fly.io secret + Vercel env var |
+
+All secrets stored as environment variables via each platform's native secrets mechanism (Fly.io `fly secrets`, Vercel project env vars). No secrets in code or config files. Rotation: manual for MVP, no automated rotation needed at this scale.
+
+## Monitoring & Alerting (MVP)
+
+Lightweight monitoring sufficient for single-user MVP:
+
+- **Job failure alerting:** If a job ends in error status, log the error to stdout (visible in `fly logs`). For MVP, check logs manually after each batch. Future: add a simple webhook to Slack/LINE on failure.
+- **Cost monitoring:** Check Google Cloud dashboard weekly (Gemini API). Set billing alert at $10/mo to catch runaway loops.
+- **R2 storage monitoring:** Cloudflare dashboard shows current usage vs free tier limits. Check monthly.
+- **Fly.io VM health:** `fly status` and `fly logs` for worker health. Fly.io sends email alerts for persistent VM failures.
+
+No Datadog/Grafana needed for MVP. Upgrade to structured logging + alerts when adding more users.
+
+## Worker Crash Recovery (Resume from Checkpoint)
+
+The Fly.io worker may crash mid-processing (OOM, VM preemption, unhandled error). Since processed photos and scores are checkpointed to R2 as they complete, the worker can resume without redoing work:
+
+### Checkpoint strategy
+
+Each processing phase saves progress to R2 incrementally:
+
+- **Photo processing:** After each photo is resized/converted, the 1024px JPEG and 300px thumbnail are uploaded to R2 under `sessions/{id}/photos/{filename}.jpg` and `sessions/{id}/thumbs/{filename}.jpg`. Progress is durable.
+- **Scoring:** After each collage batch (4 photos) is scored, results are appended to `sessions/{id}/scores.json` on R2. This file is a JSON array of `{filename, score, reason}` objects.
+
+### Resume logic
+
+On job start (including retry after crash), the worker checks existing R2 state:
+
+```
+1. List R2 keys under sessions/{id}/photos/
+   → Found 250 of 400 already processed? Skip to photo 251.
+
+2. Read sessions/{id}/scores.json from R2
+   → Found 200 already scored? Skip to collage 51 (photos 201-204).
+
+3. Continue processing/scoring from the checkpoint.
+```
+
+yauzl-promise must re-scan the zip's Central Directory on restart (fast — reads the index, doesn't re-extract), but skips writing files that already exist in R2.
+
+### Crash UX
+
+- Frontend detects stale status (no progress update for >60 seconds) → shows "Something went wrong. Tap to retry."
+- Artist taps "Try again" → Vercel sends new /process request → Fly.io resumes from checkpoint
+- No re-upload needed — original zip is still in R2 (24hr TTL)
+
+## Concurrent Job UX
+
+The system supports max 1 concurrent job on the Fly.io worker. When the artist submits a second zip while the first is processing:
+
+- **Fly.io** returns HTTP 429 to Vercel.
+- **Frontend** shows: "Another batch is still processing. Please wait for it to finish before uploading a new one."
+- No queueing for MVP — one job at a time, simple.
 
 ## Testing & Calibration Plan
 
-### Test Data Sources (real wedding photo galleries)
+### Test Data Sources
 
-These are real links from the artist's actual workflow. Use them for all integration testing and model calibration:
+Download photos from these real wedding galleries (artist's actual workflow) and create test zip files:
 
-| Source | URL | Type | Expected parser tier |
-|---|---|---|---|
-| GoFile | `http://gofile.me/6Xgav/5GTVYyAZk` | File hosting / download page | Tier 1→2 (try DOM, likely needs AI to navigate file listing and click downloads) |
-| Google Drive | `https://drive.google.com/drive/folders/13704Qw74OC2Qo1r-mwEDU8B3zkToZ-A0?usp=sharing` | Public shared folder | Tier 0 (Drive API) |
-| Pic-Time | `https://malone_photogaphy_5.pic-time.com/WnQVIhnaSRs0s` | JS-rendered gallery | Tier 1 (DOM extraction) or Tier 2 (if login/gallery wall) |
+| Source | URL | Notes |
+|---|---|---|
+| GoFile | `http://gofile.me/6Xgav/5GTVYyAZk` | Download as zip from GoFile UI |
+| Google Drive | `https://drive.google.com/drive/folders/13704Qw74OC2Qo1r-mwEDU8B3zkToZ-A0?usp=sharing` | Download as zip from Drive UI |
+| Pic-Time | `https://malone_photogaphy_5.pic-time.com/WnQVIhnaSRs0s` | Download if available (may require purchase) |
 
 *Note: The Pic-Time URL contains a typo in the photographer's name ("photogaphy" not "photography") — this is the actual account name, not a document error.*
 
-### Phase 1: Parser Integration Tests (build phase)
+### Phase 1: Zip Processing Tests (build phase)
 
-Test each link during development to validate the three-tier parser:
-
-**Test 1A — GoFile (gofile.me)**
-- Determine whether gofile.me renders photos in the DOM or shows a file listing
-- If file listing: verify Tier 2 activates and Claude can navigate the page
-- If download buttons: verify Playwright can click and intercept downloads
-- Test page load timeout (gofile.me may be slow)
-- Confirm photo filter correctly distinguishes photos from file icons
-- **Expected challenges:** GoFile may require guest token, download links may be temporary, page structure may change
-
-**Test 1B — Google Drive**
-- Verify Tier 0 activates (Drive API direct)
-- Test file listing with API key (no OAuth)
-- Verify `imageMediaMetadata` is available for dimension filtering
-- Verify download URLs work for image files
-- Test with files >100MB (virus scan interstitial handling)
-- Test fallback to Tier 2 if API returns 403
-- **Expected challenges:** Download quota limits on popular folders, large file handling
-
-**Test 1C — Pic-Time**
-- Verify Tier 1 activates (JS-rendered gallery with images in DOM)
-- Test scroll-and-extract on Pic-Time's infinite scroll / lazy loading
-- If Pic-Time requires login/password → verify password flow via Redis relay
-- Check if images are watermarked or reduced resolution
-- Measure actual image dimensions available (may only serve thumbnails without purchase)
-- **Expected challenges:** JS-heavy SPA, possible anti-scraping, lazy loading, watermarks
+- Upload zip with mixed formats (JPEG, HEIC, WebP, PNG) → verify all convert to 1024px JPEG
+- Upload zip with nested folders → verify photos are extracted from all levels
+- Upload zip with macOS resource forks (`__MACOSX/`) → verify these are skipped
+- Upload zip with >600 photos → verify limit is enforced with warning
+- Upload zip with non-image files (PDFs, videos) → verify these are skipped
+- Upload large zip (~500MB) → verify upload progress and processing complete
 
 ### Phase 2: Model Calibration Test (before choosing default model)
 
@@ -639,14 +507,10 @@ Test each link during development to validate the three-tier parser:
 **Method:**
 1. Extract 50 photos from the test galleries above (mix of ceremony, portrait, group shots)
 2. Ask the artist to manually rank her top 20 favorites (ground truth)
-3. Score all 50 with each candidate model using identical prompt:
-   - Gemini 2.5 Flash
-   - GPT-4.1-mini
-   - Claude Haiku 4.5
-   - (Optional: Claude Sonnet 4.5 as quality ceiling baseline)
+3. Score all 50 with Gemini 2.5 Flash-Lite (default) and Gemini 2.5 Flash (upgrade candidate) using identical prompt
 4. Compare each model's top 20 against the artist's top 20
 5. Measure: overlap count (how many of artist's picks are in model's top 20)
-6. Pick the model with highest overlap as default
+6. If Flash-Lite overlap is acceptable (≥14/20), keep as default. Otherwise upgrade to Flash.
 7. **Record actual API costs** per model during this test — verify the cost estimates in this document
 
 **Also test during calibration:**
@@ -656,90 +520,106 @@ Test each link during development to validate the three-tier parser:
 
 ### Phase 3: End-to-End Smoke Test (pre-launch)
 
-Full pipeline test with each test link:
-1. Paste link → parser extracts photos → verify count matches source
+Full pipeline test:
+1. Upload zip → verify upload progress → processing starts
 2. Scoring pipeline runs → verify all photos get scores → check score distribution
 3. Grid displays correctly on iPhone (Safari + PWA mode)
 4. Adjustable cut line works — can include/exclude photos
-5. Download zip → verify zip contains correct photos at 2048px JPEG
+5. Download zip → verify zip contains correct photos at 1024px JPEG
 6. Zip opens in Files app → photos are accessible → can be shared to Instagram
 7. Test cancel flow mid-processing
 8. Test resume flow (close browser, reopen session URL)
-9. Test on slow network (3G simulation) — does polling still work?
+9. Test on slow network (3G simulation) — does upload + polling still work?
 
 ## MVP Scope
 
 ### In scope
-- AI-powered universal link parser (Playwright + Claude Vision)
-- Handles: galleries, file listings, subfolders, download pages, password-protected galleries
+- Zip file upload (presigned R2 URL, direct browser-to-R2 upload)
+- Server-side unzip + image processing (sharp: resize to 1024px, convert to JPEG)
 - Model-agnostic batch collage scoring (single-pass filter + rank)
 - Mobile-optimized grid with adjustable cut line
 - Long-press preview
 - Zip download via Safari to Files app (presigned R2 URLs)
-- Cancel button on processing screen (via Redis flag)
-- Password relay for protected galleries (via Redis)
-- Polling progress updates (GET /api/status every 2s)
+- Cancel button on processing screen
+- Polling progress updates (GET /api/status every 2s, Vercel proxies to Fly.io)
 - Session URL for resume (24hr validity, UUID)
 - PWA installable on home screen
-- Error states including password prompt, gallery too large/small
+- Error states: invalid file, no photos, too many photos, zip too large
 - R2 auto-cleanup (lifecycle rule + on-demand) with presigned URL access
 - Vercel (frontend) + Fly.io Machines (worker, scale-to-zero) split architecture
-- Upstash Redis for job queue, progress, cancel flags, password relay (24hr TTL on all keys)
+- R2-checkpointed job state (photos + scores.json), in-memory for active job. No Redis.
 - Photo limit: max 600 photos per session
-- All images converted to JPEG during processing
+- All images converted to 1024px JPEG during processing
 
 ### Out of scope (future)
+- AI-powered link parser (paste gallery URL instead of uploading zip)
 - User accounts and authentication
 - Direct social media posting
 - Billing / subscription
 - Photo editing
 - Custom scoring preferences / weights
-- Batch processing (multiple galleries at once)
-- Parser prompt improvement from user-submitted screenshots
+- Batch processing (multiple zips at once)
 - Near-duplicate detection (perceptual hashing)
 
 ## Key Technical Risks
 
-1. **GoFile page structure** — GoFile may change its page layout, require authentication tokens, or block headless Chrome. Mitigation: Tier 2 AI parser adapts to any layout. If GoFile blocks automation entirely → show error with guidance to re-share via Google Drive.
-2. **Anti-bot / CAPTCHA on gallery sites** — some sites may block headless Chrome. Mitigation: use `playwright-extra` with stealth plugin. If CAPTCHA detected → show error with guidance to re-share via Google Drive.
-3. **Processing time** — universal parser + AI scoring = 5-9 min for 400 photos (plus 6-13s cold start). Mitigation: polling progress updates, server-side processing survives phone lock, session URL for resume, cancel button.
-4. **Claude Vision action plan accuracy** — AI may misidentify page elements. Mitigation: retry loop (re-screenshot + re-ask up to 3 times), graceful failure with user guidance.
-5. **Cost at scale** — ~$0.20/batch is fine for one user, but 100 users x 10 batches/month = ~$200/mo. Mitigation: add usage limits or pricing before scaling.
-6. **R2 storage spikes** — 500MB per session, multiple concurrent sessions could spike. Mitigation: 24hr lifecycle rule, on-demand cleanup after download, max 600 photos per session, monitor usage.
-7. **Fly.io cold start** — VM start (1-3s) + Chromium init (5-10s) = 6-13s before processing begins. Mitigation: show "Starting up..." in progress UI. Acceptable for a tool used a few times per month.
-8. **Vercel ↔ Fly.io communication** — indirect via Redis (no direct HTTP). Mitigation: Upstash Redis (free tier, <1ms reads). If Redis is down, both services fail gracefully.
-9. **Scoring model quality unknown** — no benchmarks for aesthetic photo judgment. Mitigation: calibration test with real photos and artist's manual ranking before choosing default model. Model swappable via config.
-10. **Collage resolution tradeoff** — 2x2 collages show each photo at 1024px within a 2048px collage. If makeup detail is still insufficient, switch to 2x1 (doubles API calls, still cheap). Test in calibration phase.
-11. **Pic-Time watermarks** — Pic-Time may serve watermarked/low-res images to non-purchasers. If so, the tool can only score what's available. Mitigation: detect and warn if all extracted images are below a resolution threshold.
-12. **Google Drive download quotas** — popular shared folders may get throttled (403 "Download quota exceeded"). Mitigation: retry with exponential backoff, warn user if persistent.
+1. **Large zip upload on mobile** — uploading a 200-400MB zip on mobile data could be slow or fail. MVP uses a single presigned PUT URL (simplest). Limitation: if connection drops, the entire upload must restart. Mitigation: upload progress bar, recommend WiFi for zips >100MB. Future: add R2 multipart upload for resumable uploads.
+2. **Processing time** — unzip + resize + AI scoring = 2-5 min for 400 photos (plus 1-3s cold start). Mitigation: polling progress updates, server-side processing survives phone lock, session URL for resume, cancel button.
+3. **Cost at scale** — ~$0.04/batch is fine for one user, but 100 users x 10 batches/month = ~$40/mo. Mitigation: add usage limits or pricing before scaling.
+4. **R2 storage spikes** — 500MB per session (zip + processed images). Mitigation: 24hr lifecycle rule, on-demand cleanup after download, max 600 photos per session, max 2GB zip size.
+5. **Fly.io cold start** — VM start 1-3s. Mitigation: show "Starting up..." in progress UI. Acceptable for a tool used a few times per month.
+6. **Scoring model quality unknown** — Flash-Lite is the cheapest/fastest but rated "Fair" for aesthetics. Mitigation: calibration test with real photos. If quality is insufficient, one-config-change upgrade to Flash (~$0.13/batch).
+7. **Collage resolution tradeoff** — 2x2 collages show each photo at 1024px within a 2048px collage. If makeup detail is still insufficient, switch to 2x1 (doubles API calls, still cheap). Test in calibration phase.
+8. **Zip format variations** — different gallery sites produce zips with different internal structures (nested folders, macOS resource forks, etc.). Mitigation: flatten all entries, skip non-image files, handle common edge cases.
 
 ## Decisions Log
 
 | Decision | Rationale |
 |----------|-----------|
+| Zip upload instead of link parser (v8) | Removes the entire 3-tier parser (Playwright, Claude Vision, Google Drive API), Redis, and Chromium dependency. Cuts complexity in half. Artist already downloads zips from gallery sites — adding one upload step is an acceptable tradeoff for MVP simplicity. Link parser moved to future scope. |
+| Direct HTTP between Vercel and Fly.io (no Redis) | Without the parser, there's no async job queue or password relay needed. Fly.io holds active job state in-memory, checkpoints photos + scores to R2. Vercel proxies status requests. No queue system, no Redis. |
+| 1024px resolution for everything | Single resize target for download, scoring, and collage source. Instagram (primary use case) max is 1080px. Simplifies pipeline to two sizes: 1024px + 300px thumbnails. Zip size drops to ~30-60MB. |
 | PWA with zip download to Files app, no Capacitor | Artist posts to social media from Files app — camera roll not needed. Zip downloads via Safari. No app store needed. Capacitor adds complexity without benefit. |
-| Vercel + Fly.io split (not Vercel-only) | Vercel serverless functions timeout at 10-60s. Photo processing takes 5-9 min and needs 2GB+ memory. Fly.io Machines: Firecracker micro-VMs, true scale-to-zero ($0 when idle), no timeout limits, native Chromium support (no `--no-sandbox` hack). |
-| Fly.io over Railway/Render/Cloud Run | Native Playwright support (no sandbox issues), true scale-to-zero, free $5/mo credit covers MVP. Railway has $5/mo floor. Render is $25/mo. Cloud Run works but has more GCP setup complexity. |
-| Polling (not SSE) for progress | Vercel serverless functions timeout at 10-60s — cannot hold a multi-minute SSE connection. Polling every 2s via GET /api/status is simple, reliable, and each request is a fast Redis read (~1ms). |
-| Redis as communication bus (not direct HTTP) | Vercel and Fly.io never talk directly. Redis is the shared bus for job queue, progress, cancel flags, and password relay. Avoids auth complexity between services. |
-| AI-powered universal parser (not per-source parsers) | Per-source parsers break when site structures change and require ongoing maintenance. Claude Vision can read any page and decide what to do. Cost is negligible (~$0.01-0.10 per session). |
-| Three-tier parsing (API → DOM → AI) | Google Drive has a free API — use it directly for instant results. Most gallery sites render images in DOM — no AI needed. AI only activates for file listings, folder views, and download pages. |
-| Tier 0 fallback → Tier 2 (not Tier 1) | Google Drive's web UI shows a file listing (not a photo gallery). If the API returns 403, Playwright would see file names and download buttons — this needs AI (Tier 2) to navigate, not DOM image extraction (Tier 1). |
-| Model-agnostic scoring (default: Gemini 2.5 Flash) | No benchmarks exist for aesthetic photo judgment. Build pipeline to swap models via config. Default to Gemini 2.5 Flash (best vision benchmarks + native JSON + fastest). Run calibration test with real photos before final choice. |
-| Separate models for parser vs scoring | Parser (page understanding) needs high intelligence → Claude Sonnet. Scoring (structured photo ranking) is simpler → cheaper mid-tier model sufficient. Different tasks, different cost profiles. |
-| Single-pass collage scoring (not two-service pipeline) | One AI call handles both filtering (no face, blur) AND ranking (aesthetics). Simpler than Google Vision + Claude Vision. Cheaper ($0.04-0.28 vs $3.00-4.30). Fewer moving parts. |
+| Vercel + Fly.io split (not Vercel-only) | Photo processing takes 2-5 min and needs memory for sharp image resizing. Vercel functions have 60s/300s timeout and 1GB memory limit. Fly.io Machines: true scale-to-zero, no timeout limits. |
+| Fly.io over Railway/Cloud Run | True scale-to-zero, under $0.50/mo for MVP usage. Railway has $5/mo floor (no scale-to-zero). Cloud Run works but has more GCP setup complexity. |
+| Polling (not SSE) for progress | Polling every 2s via GET /api/status is simple and reliable. SSE is now feasible on Vercel, but polling is simpler for MVP with no connection management needed. |
+| Model-agnostic scoring (default: Gemini 2.5 Flash-Lite) | No benchmarks exist for aesthetic photo judgment. Build pipeline to swap models via config. Default to Flash-Lite (cheapest + fastest). Upgrade to Flash if calibration shows quality is insufficient. |
+| Single-pass collage scoring | One AI call handles both filtering (no face, blur) AND ranking (aesthetics). One API key, one billing account, no need for two scoring pipelines. |
 | All images converted to JPEG | HEIC (iPhones) and WebP (web) have inconsistent social media support. JPEG is universally accepted. Conversion is a single `sharp` operation during resize. |
-| 2048px resolution (not full original) | Social media max is 2048px. Reduces zip from ~1GB to ~150MB. Faster download, less storage, same posting quality. |
-| Dimension-based photo filter (primary) | Dimensions are more reliable than file size for distinguishing real photos from icons. Explicit raster image content-type check (excludes SVGs, GIFs). |
 | Presigned R2 URLs (not public bucket) | All R2 objects are private. Thumbnails and zip served via time-limited presigned URLs. Prevents unauthorized access to photos. |
 | Zip-only download (no camera roll save) | Artist posts to social media from Files app, not camera roll. One download method keeps the code simple. PWA opens Safari for large zip downloads. |
 | `<a target="_blank">` for Safari download | More reliable than `window.open()` across iOS versions for PWA-to-Safari handoff. |
-| Max 600 photos per session | Prevents excessive processing time (>15 min) and R2 storage spikes (>3GB). Covers the artist's typical 300-600 range. |
+| Max 600 photos per session | Prevents excessive processing time and R2 storage spikes. Covers the artist's typical 300-600 range. |
 | Adjustable cut line instead of fixed 80-100 | Different weddings produce different numbers of good photos. AI ranks all, artist decides where to cut. |
 | CSS Grid instead of react-photo-album | Need fixed 3-column layout with custom overlays and gestures. A library adds complexity without benefit here. |
 | R2 lifecycle rule + on-demand cleanup | Lifecycle rule is zero-code safety net. On-demand cleanup frees space immediately after download or cancel. |
-| Redis 24hr TTL on all keys | Matches R2 lifecycle. Prevents stale data in Redis free tier. Job state, progress, scores — all auto-expire. |
 | 10 concurrent scoring requests | Balances speed (~15-30s of API time for 400 photos) vs rate limits. Configurable per provider. |
-| Upstash Redis for all shared state | Lightweight, free tier sufficient, <1ms reads. Single shared bus between Vercel and Fly.io: job queue, progress, cancel, password relay. |
-| Max 1 concurrent worker job | Fly.io VM has 2GB RAM. Concurrent image processing sessions would exhaust memory. Queue additional jobs. Scale horizontally (spin up more VMs) in future. |
-| Tier 1 threshold: >10 images (not >20) | A gallery with 15 legitimate photos shouldn't fall through to expensive Tier 2. Lower threshold reduces unnecessary AI parser calls. |
+| Max 1 concurrent worker job | Fly.io VM has 2GB RAM. Concurrent image processing sessions would exhaust memory. Reject additional jobs with 429. |
+
+---
+
+## Review Log
+
+### Round 1 (ISSUES_FOUND — 8 issues)
+- Fixed [CRITICAL]: HEIC support — sharp doesn't decode HEIC. Added `heic-convert` as preprocessing step, documented in tech stack and image format sections.
+- Fixed [IMPORTANT]: yauzl-promise needs random file access — added explicit disk download step, documented disk usage (~2.5GB max), specified `/tmp/sessions/` path.
+- Fixed [IMPORTANT]: Bumped VM from 1GB to 2GB RAM — sharp decompresses large photos to ~72MB raw pixel data. Cost difference negligible (~$0.003/mo).
+- Fixed [IMPORTANT]: Added cost derivation showing token math for Gemini collage pricing. Noted 2x1 fallback doubles cost to ~$0.08.
+- Fixed [IMPORTANT]: Replaced Machines API lifecycle management with Fly.io autostart/autostop. Vercel sends HTTP directly, VM auto-starts. Removed Machines API token from secrets.
+- Fixed [MINOR]: Added R2 CORS policy requirement for browser-direct uploads. Noted Content-Type signing gotcha.
+- Fixed [MINOR]: Noted Fly.io egress cost (~$0.02/GB) is negligible at MVP volumes.
+- Fixed [MINOR]: Specified cut line algorithm — largest score gap in top 50%, fallback to top 25%.
+
+### Round 2 (ISSUES_FOUND — 6 issues, 0 critical)
+- Fixed [IMPORTANT]: Cost estimate now shows range ($0.04-0.08) since Gemini tile count varies. Added note to use `countTokens` API during calibration.
+- Fixed [IMPORTANT]: Added stream-and-convert constraint — extract one image at a time, delete raw before next. Peak disk ~2.2GB.
+- Fixed [IMPORTANT]: Added explicit sequential HEIC processing constraint (one at a time with await) to prevent memory pressure.
+- Fixed [MINOR]: Status polling only starts after /process returns success. Vercel returns "starting" status if Fly.io unreachable.
+- Fixed [MINOR]: Clarified MVP uses single PUT upload (no multipart). Documented limitation: connection drop requires full restart.
+- Fixed [MINOR]: Corrected Fly.io free trial to "2 VM hours or 7 days, whichever comes first."
+
+### Post-review update: Resume from checkpoint
+- Replaced "retry from scratch" crash recovery with R2-based checkpointing.
+- Photos + scores saved to R2 incrementally. On retry, worker checks R2 for existing work and skips it.
+- No re-upload needed — zip stays in R2 for 24hrs.
+- Resolved open decisions: Hono (worker framework), @aws-sdk/client-s3 (R2 SDK), no queue system.

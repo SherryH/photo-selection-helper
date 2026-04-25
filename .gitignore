@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+worker/node_modules/
+
+# build output
+.next/
+worker/dist/
+
+# environment
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# debug
+npm-debug.log*
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts

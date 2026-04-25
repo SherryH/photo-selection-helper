@@ -5,7 +5,26 @@
       "WebSearch",
       "Bash(curl *)",
       "Bash(brew install:*)",
-      "Bash(gh:*)"
+      "Bash(gh:*)",
+      "Bash(grep -r \"description:\" /Users/sherryhsu/.claude/plugins/cache/superpowers-marketplace/superpowers/5.0.7/skills/*/SKILL.md)",
+      "Skill(update-config)",
+      "Bash(ls -la /Users/sherryhsu/.claude/settings*.json)",
+      "Bash(ls -la /Users/sherryhsu/Personal/photo-selection-helper/.claude/settings*.json)",
+      "Bash(python3:*)",
+      "Bash(git:*)",
+      "Bash(npm:*)",
+      "Bash(npx create-next-app@latest . --typescript --tailwind --eslint --app --src-dir --no-turbopack --import-alias \"@/*\" --use-npm)",
+      "Read(//private/tmp/**)",
+      "Bash(npx create-next-app@latest photo-curate-scaffold --typescript --tailwind --eslint --app --src-dir --no-turbopack --import-alias \"@/*\" --use-npm)",
+      "Bash(cp /tmp/photo-curate-scaffold/package.json .)",
+      "Bash(cp /tmp/photo-curate-scaffold/package-lock.json .)",
+      "Bash(cp /tmp/photo-curate-scaffold/tsconfig.json .)",
+      "Bash(cp /tmp/photo-curate-scaffold/next.config.ts .)",
+      "Bash(cp /tmp/photo-curate-scaffold/postcss.config.mjs .)",
+      "Bash(npm:*)",
+      "Bash(npx:*)",
+      "Bash(docker:*)",
+      "Bash(pkill -f \"tsx.*server\")"
     ]
   }
 }
