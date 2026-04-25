@@ -24,7 +24,9 @@
       "Bash(npm:*)",
       "Bash(npx:*)",
       "Bash(docker:*)",
-      "Bash(pkill -f \"tsx.*server\")"
+      "Bash(pkill -f \"tsx.*server\")",
+      "Bash(env)",
+      "Bash(sed 's/=$//')"
     ]
   }
 }
